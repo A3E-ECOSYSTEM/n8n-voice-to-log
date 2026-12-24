@@ -1,0 +1,1084 @@
+{
+  "id": "voicetolog000001",
+  "name": "Voice to Log (multi-company)",
+  "nodes": [
+    {
+      "id": "n01",
+      "name": "Twilio message in",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "voice-to-log",
+        "responseMode": "onReceived",
+        "options": {
+          "responseData": "<Response></Response>"
+        }
+      },
+      "webhookId": "voice-to-log"
+    },
+    {
+      "id": "n02",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        200,
+        300
+      ],
+      "parameters": {
+        "mode": "raw",
+        "includeOtherFields": true,
+        "options": {},
+        "jsonOutput": "{\n  \"airtable\": \"http://127.0.0.1:5700/airtable/v0/appDEMO\",\n  \"openai\": \"http://127.0.0.1:5700/openai/v1\",\n  \"sheets\": \"http://127.0.0.1:5700/sheets/v4/spreadsheets\",\n  \"twilio\": \"http://127.0.0.1:5700/twilio/2010-04-01/Accounts/ACdemo\",\n  \"demoReply\": \"This number is for registered crews. Reply DEMO to see how it works.\"\n}"
+      }
+    },
+    {
+      "id": "n03",
+      "name": "Read message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        400,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const b = $json.body;\nconst whatsapp = String(b.From).startsWith('whatsapp:');\nconst type = String(b.MediaContentType0 || '');\nconst kind = Number(b.NumMedia || 0) === 0 ? 'text' : type.startsWith('audio/') ? 'voice' : type.startsWith('image/') ? 'photo' : 'other';\nreturn [{ json: { sid: b.MessageSid, phone: String(b.From).replace('whatsapp:', ''), channel: whatsapp ? 'whatsapp' : 'sms',\n  replyTo: b.From, replyFrom: b.To, text: String(b.Body || '').trim(), kind, mediaUrl: b.MediaUrl0 || '' } }];"
+      }
+    },
+    {
+      "id": "n04",
+      "name": "Look up sender",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        600,
+        300
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.airtable }}/Companies",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "filterByFormula",
+              "value": "={Phone}='{{ $json.phone }}'"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "n05",
+      "name": "Registered?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        800,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.records.length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "n06",
+      "name": "Send demo offer",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1000,
+        480
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.twilio }}/Messages.json",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "To",
+              "value": "={{ $('Read message').first().json.replyTo }}"
+            },
+            {
+              "name": "From",
+              "value": "={{ $('Read message').first().json.replyFrom }}"
+            },
+            {
+              "name": "Body",
+              "value": "={{ $('Settings').first().json.demoReply }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "n07",
+      "name": "Read company log",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1000,
+        200
+      ],
+      "parameters": {
+        "url": "={{ $('Settings').first().json.sheets }}/{{ $json.records[0].fields['Google Sheet ID'] }}/values/{{ encodeURIComponent('Daily Logs!A2:K') }}",
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "n08",
+      "name": "Choose path",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        200
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const m = $('Read message').first().json;\nconst c = $('Look up sender').first().json.records[0].fields;\nconst rows = $json.values || [];\nlet last = -1;\nrows.forEach((r, i) => { if (r[1] === m.phone) last = i; });\nlet route = m.kind, reply = '';\nif (rows.some((r) => r[0] === m.sid)) route = 'duplicate';\nelse if (m.kind === 'photo' && !c['Photo/Receipt Scanner']) { route = 'reply'; reply = 'Receipt photos are part of the Pro plan. Send a voice note and it will be logged.'; }\nelse if (m.kind === 'text' && last >= 0) route = 'fix';\nelse if (m.kind === 'text' || m.kind === 'other') { route = 'reply'; reply = 'Send a 30 to 60 second voice note at the end of your shift and it will be logged.'; }\nreturn [{ json: { ...m, company: c, route, reply, lastRow: last >= 0 ? rows[last] : null, lastRowNumber: last + 2 } }];"
+      }
+    },
+    {
+      "id": "n09",
+      "name": "Route",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1400,
+        200
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "outputKey": "voice",
+              "renameOutput": true,
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "id": "voice",
+                    "leftValue": "={{ $json.route }}",
+                    "rightValue": "voice",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "outputKey": "photo",
+              "renameOutput": true,
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "id": "photo",
+                    "leftValue": "={{ $json.route }}",
+                    "rightValue": "photo",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "outputKey": "fix",
+              "renameOutput": true,
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "id": "fix",
+                    "leftValue": "={{ $json.route }}",
+                    "rightValue": "fix",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "outputKey": "reply",
+              "renameOutput": true,
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "id": "reply",
+                    "leftValue": "={{ $json.route }}",
+                    "rightValue": "reply",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "n10",
+      "name": "Download audio",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1640,
+        -120
+      ],
+      "parameters": {
+        "url": "={{ $json.mediaUrl }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file"
+            }
+          }
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "n11",
+      "name": "Transcribe",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1840,
+        -120
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.openai }}/audio/transcriptions",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "file",
+              "inputDataFieldName": "data"
+            },
+            {
+              "name": "model",
+              "value": "gpt-4o-mini-transcribe"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "n12",
+      "name": "Extract job details",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2040,
+        -120
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.openai }}/chat/completions",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'gpt-4.1-mini', response_format: {\"type\":\"json_schema\",\"json_schema\":{\"name\":\"log\",\"strict\":true,\"schema\":{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"job\",\"crew\",\"materials\",\"delays\",\"extras\",\"ownerDraft\"],\"properties\":{\"job\":{\"type\":\"string\"},\"crew\":{\"type\":\"string\"},\"materials\":{\"type\":\"string\"},\"delays\":{\"type\":\"string\"},\"extras\":{\"type\":\"string\"},\"ownerDraft\":{\"type\":\"string\"} } } } }, messages: [\n  { role: 'system', content: 'Turn a foreman voice note into a daily log. ' + ($('Choose path').first().json.company['Spanish-to-English'] ? 'Write every field in English. ' : 'Keep the language of the note. ') + 'Leave a field empty when the note does not say it. Never guess a number.' },\n  { role: 'user', content: $json.text } ] }) }}",
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "n13",
+      "name": "Build log row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2240,
+        -120
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const p = $('Choose path').first().json;\nconst x = JSON.parse($json.choices[0].message.content);\nconst t = $('Transcribe').first().json.text;\nconst row = [p.sid, p.phone, new Date().toISOString().slice(0, 10), x.job, x.crew, x.materials, x.delays, x.extras, x.ownerDraft, t, p.mediaUrl];\nconst confirm = ['Logged: ' + (x.job || 'job name missing'), x.crew && 'Crew: ' + x.crew, x.materials && 'Materials: ' + x.materials, x.extras && 'Extra: ' + x.extras, 'Reply with any correction.'].filter(Boolean).join('\\n');\nreturn [{ json: { ...p, x, row, confirm } }];"
+      }
+    },
+    {
+      "id": "n14",
+      "name": "Save to Daily Logs",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2440,
+        -120
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.sheets }}/{{ $json.company['Google Sheet ID'] }}/values/{{ encodeURIComponent('Daily Logs!A:K') }}:append?valueInputOption=RAW",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ values: [$json.row] }) }}",
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "n15",
+      "name": "Confirm to foreman",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2660,
+        -220
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.twilio }}/Messages.json",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "To",
+              "value": "={{ $('Build log row').first().json.replyTo }}"
+            },
+            {
+              "name": "From",
+              "value": "={{ $('Read message').first().json.replyFrom }}"
+            },
+            {
+              "name": "Body",
+              "value": "={{ $('Build log row').first().json.confirm }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "n16",
+      "name": "Billable extra?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2660,
+        -40
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c2",
+              "leftValue": "={{ $('Build log row').first().json.x.extras }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "n17",
+      "name": "Save to Change Orders",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2880,
+        -60
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.sheets }}/{{ $('Build log row').first().json.company['Google Sheet ID'] }}/values/{{ encodeURIComponent('Change Orders!A:F') }}:append?valueInputOption=RAW",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ values: [[$('Build log row').first().json.sid, $('Build log row').first().json.row[2], $('Build log row').first().json.x.job, $('Build log row').first().json.x.extras, 'open', '']] }) }}",
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "n18",
+      "name": "Alert owner",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3100,
+        -60
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.twilio }}/Messages.json",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "To",
+              "value": "={{ $('Build log row').first().json.company['Owner Phone'] }}"
+            },
+            {
+              "name": "From",
+              "value": "={{ $('Read message').first().json.replyFrom }}"
+            },
+            {
+              "name": "Body",
+              "value": "=Billable extra on {{ $('Build log row').first().json.x.job }}: {{ $('Build log row').first().json.x.extras }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "n19",
+      "name": "Download photo",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1640,
+        120
+      ],
+      "parameters": {
+        "url": "={{ $json.mediaUrl }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file"
+            }
+          }
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "n20",
+      "name": "Photo to text",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        1840,
+        120
+      ],
+      "parameters": {
+        "operation": "binaryToPropery",
+        "destinationKey": "b64",
+        "options": {}
+      }
+    },
+    {
+      "id": "n21",
+      "name": "Read receipt",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2040,
+        120
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.openai }}/chat/completions",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'gpt-4.1-mini', response_format: {\"type\":\"json_schema\",\"json_schema\":{\"name\":\"log\",\"strict\":true,\"schema\":{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"vendor\",\"items\",\"total\"],\"properties\":{\"vendor\":{\"type\":\"string\"},\"items\":{\"type\":\"string\"},\"total\":{\"type\":\"string\"} } } } }, messages: [\n  { role: 'system', content: 'Read the receipt. Leave a field empty when it cannot be read.' },\n  { role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + $json.b64 } }] } ] }) }}",
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "n22",
+      "name": "Build receipt row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2240,
+        120
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const p = $('Choose path').first().json;\nconst x = JSON.parse($json.choices[0].message.content);\nreturn [{ json: { ...p, row: [p.sid, p.phone, new Date().toISOString().slice(0, 10), x.vendor, x.items, x.total, p.mediaUrl], confirm: 'Receipt logged: ' + x.vendor + ', ' + x.total } }];"
+      }
+    },
+    {
+      "id": "n23",
+      "name": "Save to Materials",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2440,
+        120
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.sheets }}/{{ $json.company['Google Sheet ID'] }}/values/{{ encodeURIComponent('Materials & Receipts!A:G') }}:append?valueInputOption=RAW",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ values: [$json.row] }) }}",
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "n24",
+      "name": "Confirm receipt",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2660,
+        120
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.twilio }}/Messages.json",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "To",
+              "value": "={{ $('Build receipt row').first().json.replyTo }}"
+            },
+            {
+              "name": "From",
+              "value": "={{ $('Read message').first().json.replyFrom }}"
+            },
+            {
+              "name": "Body",
+              "value": "={{ $('Build receipt row').first().json.confirm }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "n25",
+      "name": "Read correction",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1640,
+        320
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.openai }}/chat/completions",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'gpt-4.1-mini', response_format: {\"type\":\"json_schema\",\"json_schema\":{\"name\":\"log\",\"strict\":true,\"schema\":{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"job\",\"crew\",\"materials\",\"delays\",\"extras\",\"ownerDraft\"],\"properties\":{\"job\":{\"type\":\"string\"},\"crew\":{\"type\":\"string\"},\"materials\":{\"type\":\"string\"},\"delays\":{\"type\":\"string\"},\"extras\":{\"type\":\"string\"},\"ownerDraft\":{\"type\":\"string\"} } } } }, messages: [\n  { role: 'system', content: 'Apply the correction to the log. Return every field, and change only what the correction names.' },\n  { role: 'user', content: JSON.stringify({ log: { job: $json.lastRow[3], crew: $json.lastRow[4], materials: $json.lastRow[5], delays: $json.lastRow[6], extras: $json.lastRow[7], ownerDraft: $json.lastRow[8] }, correction: $json.text }) } ] }) }}",
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "n26",
+      "name": "Build corrected row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1840,
+        320
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const p = $('Choose path').first().json;\nconst x = JSON.parse($json.choices[0].message.content);\nconst was = p.lastRow, names = ['Job', 'Crew', 'Materials', 'Delays', 'Extra', 'Homeowner draft'];\nconst now = [x.job, x.crew, x.materials, x.delays, x.extras, x.ownerDraft];\nconst changed = now.map((v, i) => (v !== (was[i + 3] || '') ? names[i] + ': ' + v : null)).filter(Boolean);\nconst row = [...was.slice(0, 3), ...now, (was[9] || '') + ' [Correction: ' + p.text + ']', was[10] || ''];\nreturn [{ json: { ...p, row, confirm: changed.length ? 'Fixed. ' + changed.join('; ') : 'I could not match that to your last log. Tell me the old value and the new one, like \"14 ft not 40\".' } }];"
+      }
+    },
+    {
+      "id": "n27",
+      "name": "Update the row",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2040,
+        320
+      ],
+      "parameters": {
+        "method": "PUT",
+        "url": "={{ $('Settings').first().json.sheets }}/{{ $json.company['Google Sheet ID'] }}/values/{{ encodeURIComponent('Daily Logs!A' + $json.lastRowNumber + ':K' + $json.lastRowNumber) }}?valueInputOption=RAW",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ values: [$json.row] }) }}",
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "n28",
+      "name": "Confirm the fix",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2240,
+        320
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.twilio }}/Messages.json",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "To",
+              "value": "={{ $('Build corrected row').first().json.replyTo }}"
+            },
+            {
+              "name": "From",
+              "value": "={{ $('Read message').first().json.replyFrom }}"
+            },
+            {
+              "name": "Body",
+              "value": "={{ $('Build corrected row').first().json.confirm }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "n29",
+      "name": "Send guidance",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1640,
+        500
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.twilio }}/Messages.json",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "To",
+              "value": "={{ $('Choose path').first().json.replyTo }}"
+            },
+            {
+              "name": "From",
+              "value": "={{ $('Read message').first().json.replyFrom }}"
+            },
+            {
+              "name": "Body",
+              "value": "={{ $('Choose path').first().json.reply }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    }
+  ],
+  "connections": {
+    "Twilio message in": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Read message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read message": {
+      "main": [
+        [
+          {
+            "node": "Look up sender",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Look up sender": {
+      "main": [
+        [
+          {
+            "node": "Registered?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Registered?": {
+      "main": [
+        [
+          {
+            "node": "Read company log",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send demo offer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read company log": {
+      "main": [
+        [
+          {
+            "node": "Choose path",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Choose path": {
+      "main": [
+        [
+          {
+            "node": "Route",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route": {
+      "main": [
+        [
+          {
+            "node": "Download audio",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Download photo",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Read correction",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send guidance",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download audio": {
+      "main": [
+        [
+          {
+            "node": "Transcribe",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Transcribe": {
+      "main": [
+        [
+          {
+            "node": "Extract job details",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract job details": {
+      "main": [
+        [
+          {
+            "node": "Build log row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build log row": {
+      "main": [
+        [
+          {
+            "node": "Save to Daily Logs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save to Daily Logs": {
+      "main": [
+        [
+          {
+            "node": "Confirm to foreman",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Billable extra?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Billable extra?": {
+      "main": [
+        [
+          {
+            "node": "Save to Change Orders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save to Change Orders": {
+      "main": [
+        [
+          {
+            "node": "Alert owner",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download photo": {
+      "main": [
+        [
+          {
+            "node": "Photo to text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Photo to text": {
+      "main": [
+        [
+          {
+            "node": "Read receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read receipt": {
+      "main": [
+        [
+          {
+            "node": "Build receipt row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build receipt row": {
+      "main": [
+        [
+          {
+            "node": "Save to Materials",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save to Materials": {
+      "main": [
+        [
+          {
+            "node": "Confirm receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read correction": {
+      "main": [
+        [
+          {
+            "node": "Build corrected row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build corrected row": {
+      "main": [
+        [
+          {
+            "node": "Update the row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update the row": {
+      "main": [
+        [
+          {
+            "node": "Confirm the fix",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "active": false
+}
