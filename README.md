@@ -6,6 +6,8 @@ every company: a new client is a new row in the registry.
 
 ![The workflow in n8n](docs/workflow.png)
 
+**Want this running for your crews?** A3E Ecosystem Inc. sets it up in your own accounts for a fixed price, from C$1,000 in 10 business days: [automation builds](https://a3eecosystem.com/automation-builder.html?utm_source=github&utm_medium=readme&utm_campaign=voice-to-log).
+
 ## What it does
 
 | Message | Result |
